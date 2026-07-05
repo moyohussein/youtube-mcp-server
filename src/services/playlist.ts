@@ -1,66 +1,31 @@
-import { PlaylistParams, PlaylistItemsParams, SearchParams } from '../types.js';
-import { withYouTubeClient } from './youtube-client.js';
+import { youtubeApiRequest } from './youtube-client.js';
+import type { Env, PlaylistParams, PlaylistItemsParams } from '../types.js';
 
-/**
- * Service for interacting with YouTube playlists
- */
 export class PlaylistService {
-  /**
-   * Get information about a YouTube playlist
-   */
-  async getPlaylist({ 
-    playlistId 
-  }: PlaylistParams): Promise<any> {
-    try {
-      const response = await withYouTubeClient((youtube) => youtube.playlists.list({
-        part: ['snippet', 'contentDetails'],
-        id: [playlistId]
-      }));
-      
-      return response.data.items?.[0] || null;
-    } catch (error) {
-      throw new Error(`Failed to get playlist: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  async getPlaylist(env: Env, { playlistId }: PlaylistParams) {
+    const data = await youtubeApiRequest<any>(env, 'playlists', {
+      part: ['snippet', 'contentDetails'],
+      id: playlistId,
+    });
+    return data.items?.[0] ?? null;
   }
 
-  /**
-   * Get videos in a YouTube playlist
-   */
-  async getPlaylistItems({ 
-    playlistId, 
-    maxResults = 50 
-  }: PlaylistItemsParams): Promise<any[]> {
-    try {
-      const response = await withYouTubeClient((youtube) => youtube.playlistItems.list({
-        part: ['snippet', 'contentDetails'],
-        playlistId,
-        maxResults
-      }));
-      
-      return response.data.items || [];
-    } catch (error) {
-      throw new Error(`Failed to get playlist items: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  async getPlaylistItems(env: Env, { playlistId, maxResults = 50 }: PlaylistItemsParams) {
+    const data = await youtubeApiRequest<any>(env, 'playlistItems', {
+      part: ['snippet', 'contentDetails'],
+      playlistId,
+      maxResults: Math.min(maxResults, 50),
+    });
+    return data.items ?? [];
   }
 
-  /**
-   * Search for playlists on YouTube
-   */
-  async searchPlaylists({ 
-    query, 
-    maxResults = 10 
-  }: SearchParams): Promise<any[]> {
-    try {
-      const response = await withYouTubeClient((youtube) => youtube.search.list({
-        part: ['snippet'],
-        q: query,
-        maxResults,
-        type: ['playlist']
-      }));
-      
-      return response.data.items || [];
-    } catch (error) {
-      throw new Error(`Failed to search playlists: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  async searchPlaylists(env: Env, { query, maxResults = 10 }: { query: string; maxResults?: number }) {
+    const data = await youtubeApiRequest<any>(env, 'search', {
+      part: ['snippet'],
+      q: query,
+      maxResults: Math.min(maxResults, 50),
+      type: ['playlist'],
+    });
+    return data.items ?? [];
   }
 }

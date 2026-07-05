@@ -8,6 +8,9 @@ node_modules/
 # Build output
 /dist
 
+# Wrangler
+.wrangler/
+
 # IDE files
 .vscode/
 .idea/
@@ -41,5 +44,6 @@ Thumbs.db
 
 # Keep specific JSON files
 !package.json
+!package-lock.json
 !tsconfig.json
 !.env.example

@@ -1,14 +1,17 @@
-/**
- * Video details parameters
- */
+export interface Env {
+  YOUTUBE_MCP: DurableObjectNamespace;
+  YOUTUBE_API_KEY: string;
+  YOUTUBE_CACHE: KVNamespace;
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  YOUTUBE_TRANSCRIPT_LANG?: string;
+}
+
 export interface VideoParams {
   videoId: string;
   parts?: string[];
 }
 
-/**
- * Search videos parameters
- */
 export interface SearchParams {
   query: string;
   maxResults?: number;
@@ -25,59 +28,38 @@ export interface SearchParams {
   sortBy?: 'relevance' | 'date' | 'subscribers_asc' | 'subscribers_desc' | 'indie_priority' | 'recent_activity';
 }
 
-/**
- * Trending videos parameters
- */
 export interface TrendingParams {
   regionCode?: string;
   maxResults?: number;
   videoCategoryId?: string;
 }
 
-/**
- * Related videos parameters
- */
 export interface RelatedVideosParams {
   videoId: string;
   maxResults?: number;
 }
 
-/**
- * Transcript parameters
- */
 export interface TranscriptParams {
   videoId: string;
   language?: string;
 }
 
-/**
- * Search transcript parameters
- */
 export interface SearchTranscriptParams {
   videoId: string;
   query: string;
   language?: string;
 }
 
-/**
- * Channel parameters
- */
 export interface ChannelParams {
   channelId: string;
 }
 
-/**
- * Channel lookup parameters
- */
 export interface ChannelsParams {
   channelIds: string[];
   parts?: string[];
   includeLatestUpload?: boolean;
 }
 
-/**
- * Channel search parameters
- */
 export interface ChannelSearchParams {
   query: string;
   maxResults?: number;
@@ -91,9 +73,6 @@ export interface ChannelSearchParams {
   sortBy?: 'relevance' | 'subscribers_asc' | 'subscribers_desc' | 'indie_priority' | 'recent_activity';
 }
 
-/**
- * Creator discovery parameters
- */
 export interface CreatorDiscoveryParams {
   query: string;
   maxResults?: number;
@@ -109,25 +88,52 @@ export interface CreatorDiscoveryParams {
   sampleVideosPerChannel?: number;
 }
 
-/**
- * Channel videos parameters
- */
 export interface ChannelVideosParams {
   channelId: string;
   maxResults?: number;
 }
 
-/**
- * Playlist parameters
- */
 export interface PlaylistParams {
   playlistId: string;
 }
 
-/**
- * Playlist items parameters
- */
 export interface PlaylistItemsParams {
   playlistId: string;
   maxResults?: number;
+}
+
+export interface YouTubeApiErrorBody {
+  error?: {
+    message?: string;
+    code?: number;
+    errors?: Array<{ reason?: string; message?: string }>;
+  };
+}
+
+export interface YouTubePageInfo {
+  totalResults?: number;
+  resultsPerPage?: number;
+}
+
+export interface YouTubeListResponse<T> {
+  kind: string;
+  etag: string;
+  items?: T[];
+  pageInfo?: YouTubePageInfo;
+  nextPageToken?: string;
+  prevPageToken?: string;
+}
+
+export interface GoogleTokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+  scope: string;
+  token_type: string;
+}
+
+export interface StoredGoogleToken {
+  access_token: string;
+  refresh_token?: string;
+  expires_at: number;
 }

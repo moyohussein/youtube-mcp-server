@@ -1,118 +1,218 @@
-import { google } from 'googleapis';
+import { sha256Hex } from '../utils.js';
+import type { YouTubeListResponse, YouTubeApiErrorBody, Env } from '../types.js';
 
-type YouTubeClient = ReturnType<typeof google.youtube>;
+export class YouTubeApiError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number,
+    public readonly reason?: string,
+  ) {
+    super(message);
+    this.name = 'YouTubeApiError';
+  }
+}
 
-const QUOTA_ERROR_REASONS = new Set([
-  'quotaExceeded',
-  'dailyLimitExceeded',
-  'dailyLimitExceededExceeded',
-  'userRateLimitExceeded',
-  'rateLimitExceeded',
-]);
+const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 
-class YouTubeClientPool {
-  private clients: YouTubeClient[] = [];
-  private exhaustedClientIndexes = new Set<number>();
-  private initialized = false;
+const CACHE_TTL: Record<string, number> = {
+  search: 3600,
+  videos: 86400,
+  channels: 86400,
+  playlists: 86400,
+  playlistItems: 3600,
+  captions: 86400,
+};
 
-  private initialize() {
-    if (this.initialized) {
-      return;
+function getCacheTTL(endpoint: string): number | undefined {
+  for (const [key, ttl] of Object.entries(CACHE_TTL)) {
+    if (endpoint.includes(key)) return ttl;
+  }
+  return undefined;
+}
+
+type ParamValue = string | string[] | number | boolean | undefined;
+
+export async function youtubeApiRequest<T>(
+  env: Env,
+  endpoint: string,
+  params: Record<string, ParamValue>,
+  cacheTTLOverride?: number,
+): Promise<YouTubeListResponse<T>> {
+  const url = new URL(`${YOUTUBE_API_BASE}/${endpoint}`);
+  url.searchParams.set('key', env.YOUTUBE_API_KEY);
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      url.searchParams.set(key, value.join(','));
+    } else {
+      url.searchParams.set(key, String(value));
     }
-
-    const apiKeys = [
-      process.env.YOUTUBE_API_KEY,
-      process.env.YOUTUBE_API_KEY2,
-      process.env.YOUTUBE_API_KEY3,
-    ].filter((value): value is string => Boolean(value && value.trim()));
-
-    if (apiKeys.length === 0) {
-      throw new Error(
-        'At least one YouTube API key must be set. Supported env vars: YOUTUBE_API_KEY, YOUTUBE_API_KEY2, YOUTUBE_API_KEY3.'
-      );
-    }
-
-    this.clients = apiKeys.map((apiKey) =>
-      google.youtube({
-        version: 'v3',
-        auth: apiKey,
-      })
-    );
-
-    this.initialized = true;
   }
 
-  private isQuotaError(error: any): boolean {
-    const reasons =
-      error?.errors?.map((item: any) => item?.reason).filter(Boolean) ||
-      error?.response?.data?.error?.errors?.map((item: any) => item?.reason).filter(Boolean) ||
-      [];
+  const urlStr = url.toString();
+  const cacheTTL = cacheTTLOverride ?? getCacheTTL(endpoint);
 
-    if (reasons.some((reason: string) => QUOTA_ERROR_REASONS.has(reason))) {
-      return true;
+  if (cacheTTL && env.YOUTUBE_CACHE) {
+    const cacheKey = await sha256Hex(urlStr);
+    const cached = await env.YOUTUBE_CACHE.get(cacheKey);
+    if (cached) {
+      return JSON.parse(cached) as YouTubeListResponse<T>;
     }
-
-    const message = String(
-      error?.message ||
-      error?.response?.data?.error?.message ||
-      ''
-    ).toLowerCase();
-
-    return (
-      message.includes('quota') ||
-      message.includes('daily limit') ||
-      message.includes('rate limit')
-    );
   }
 
-  private availableClientIndexes(): number[] {
-    const available = this.clients
-      .map((_, index) => index)
-      .filter((index) => !this.exhaustedClientIndexes.has(index));
+  const response = await fetch(urlStr);
 
-    return available.length > 0
-      ? available
-      : this.clients.map((_, index) => index);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as YouTubeApiErrorBody;
+    const message = body.error?.message ?? response.statusText;
+    const reason = body.error?.errors?.[0]?.reason;
+    throw new YouTubeApiError(message, response.status, reason);
   }
 
-  async execute<T>(request: (youtube: YouTubeClient) => Promise<T>): Promise<T> {
-    this.initialize();
+  const data = await response.json<YouTubeListResponse<T>>();
 
-    let lastError: unknown;
-    const candidates = this.availableClientIndexes();
+  if (cacheTTL && env.YOUTUBE_CACHE) {
+    const cacheKey = await sha256Hex(urlStr);
+    ctxWaitUntil(env.YOUTUBE_CACHE.put(cacheKey, JSON.stringify(data), { expirationTtl: cacheTTL }));
+  }
 
-    for (const index of candidates) {
+  return data;
+}
+
+let _waitUntil: (p: Promise<unknown>) => void = () => {};
+
+export function setWaitUntil(waitUntil: (p: Promise<unknown>) => void): void {
+  _waitUntil = waitUntil;
+}
+
+function ctxWaitUntil(p: Promise<unknown>): void {
+  _waitUntil(p);
+}
+
+export async function fetchWithOAuth(
+  url: string,
+  accessToken: string,
+): Promise<Response> {
+  return fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+}
+
+export async function getStoredGoogleToken(env: Env): Promise<{
+  access_token: string;
+  refresh_token?: string;
+} | null> {
+  if (!env.YOUTUBE_CACHE) return null;
+  const raw = await env.YOUTUBE_CACHE.get('oauth:google:token');
+  if (!raw) return null;
+
+  const token = JSON.parse(raw) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_at: number;
+  };
+
+  if (Date.now() >= token.expires_at) {
+    if (token.refresh_token && env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET) {
       try {
-        return await request(this.clients[index]);
-      } catch (error) {
-        lastError = error;
-
-        if (this.isQuotaError(error)) {
-          this.exhaustedClientIndexes.add(index);
-          console.warn(`YouTube API quota exhausted for key ${index + 1}. Trying next configured key.`);
-          continue;
-        }
-
-        throw error;
+        const refreshed = await refreshGoogleToken(env, token.refresh_token);
+        if (refreshed) return refreshed;
+      } catch {
+        return null;
       }
     }
-
-    throw new Error(
-      `All configured YouTube API keys failed${lastError instanceof Error ? `: ${lastError.message}` : '.'}`
-    );
+    return null;
   }
+
+  return { access_token: token.access_token, refresh_token: token.refresh_token };
 }
 
-const pool = new YouTubeClientPool();
+export async function refreshGoogleToken(
+  env: Env,
+  refreshToken: string,
+): Promise<{ access_token: string; refresh_token?: string } | null> {
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_OAUTH_CLIENT_ID ?? '',
+      client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET ?? '',
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  });
 
-export function hasConfiguredYouTubeApiKey(): boolean {
-  return Boolean(
-    process.env.YOUTUBE_API_KEY ||
-    process.env.YOUTUBE_API_KEY2 ||
-    process.env.YOUTUBE_API_KEY3
-  );
+  if (!response.ok) return null;
+
+  const data = await response.json<{
+    access_token: string;
+    expires_in: number;
+    refresh_token?: string;
+  }>();
+
+  const token = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token ?? refreshToken,
+    expires_at: Date.now() + (data.expires_in - 60) * 1000,
+  };
+
+  if (env.YOUTUBE_CACHE) {
+    ctxWaitUntil(env.YOUTUBE_CACHE.put('oauth:google:token', JSON.stringify(token)));
+  }
+
+  return { access_token: token.access_token, refresh_token: token.refresh_token };
 }
 
-export async function withYouTubeClient<T>(request: (youtube: YouTubeClient) => Promise<T>): Promise<T> {
-  return pool.execute(request);
+export function buildGoogleAuthUrl(env: Env, redirectUri: string, state: string): string {
+  const params = new URLSearchParams({
+    client_id: env.GOOGLE_OAUTH_CLIENT_ID ?? '',
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'https://www.googleapis.com/auth/youtube.force-ssl',
+    state,
+    access_type: 'offline',
+    prompt: 'consent',
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+export async function handleGoogleCallback(
+  env: Env,
+  code: string,
+  redirectUri: string,
+): Promise<boolean> {
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: env.GOOGLE_OAUTH_CLIENT_ID ?? '',
+      client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET ?? '',
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }),
+  });
+
+  if (!response.ok) return false;
+
+  const data = await response.json<{
+    access_token: string;
+    refresh_token?: string;
+    expires_in: number;
+  }>();
+
+  const token = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: Date.now() + (data.expires_in - 60) * 1000,
+  };
+
+  if (env.YOUTUBE_CACHE) {
+    await env.YOUTUBE_CACHE.put('oauth:google:token', JSON.stringify(token));
+  }
+
+  return true;
 }

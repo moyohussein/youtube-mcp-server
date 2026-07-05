@@ -1,109 +1,80 @@
-import { YoutubeTranscript } from "youtube-transcript";
-import { TranscriptParams, SearchTranscriptParams } from '../types.js';
+import { youtubeApiRequest, getStoredGoogleToken, fetchWithOAuth } from './youtube-client.js';
+import { parseSRT, srtTimestampToMs, formatTimestamp } from '../utils.js';
+import type { Env, TranscriptParams, SearchTranscriptParams } from '../types.js';
 
-/**
- * Service for interacting with YouTube video transcripts
- */
 export class TranscriptService {
-  // No YouTube API key needed for transcripts, but we'll implement the same pattern
-  private initialized = false;
-
-  constructor() {
-    // No initialization needed
-  }
-
-  private initialize() {
-    if (this.initialized) return;
-    // No API key needed for transcripts, but we'll check if language is set
-    this.initialized = true;
-  }
-
-  /**
-   * Get the transcript of a YouTube video
-   */
-  async getTranscript({ 
-    videoId, 
-    language = process.env.YOUTUBE_TRANSCRIPT_LANG || 'en' 
-  }: TranscriptParams): Promise<any> {
-    try {
-      this.initialize();
-      
-      // YoutubeTranscript.fetchTranscript only accepts videoId
-      const transcript = await YoutubeTranscript.fetchTranscript(videoId);
-      
+  async getTranscript(env: Env, { videoId, language = env.YOUTUBE_TRANSCRIPT_LANG || 'en' }: TranscriptParams) {
+    const token = await getStoredGoogleToken(env);
+    if (!token) {
       return {
+        error: 'oauth_required',
+        message: 'Google OAuth is required for transcripts. Visit /auth/google to authorize.',
         videoId,
-        language,
-        transcript
       };
-    } catch (error) {
-      throw new Error(`Failed to get transcript: ${error instanceof Error ? error.message : String(error)}`);
     }
+
+    const captionsData = await youtubeApiRequest<any>(env, 'captions', {
+      part: ['snippet'],
+      videoId,
+    }, 3600);
+
+    const tracks = captionsData.items ?? [];
+    const track = tracks.find((t: any) => t.snippet?.language === language)
+      ?? tracks.find((t: any) => t.snippet?.language?.startsWith(language.split('-')[0]!))
+      ?? tracks[0];
+
+    if (!track) {
+      return { error: 'no_captions', message: `No captions found for video ${videoId}`, videoId };
+    }
+
+    const captionId = track.id;
+    const downloadUrl = `https://www.googleapis.com/youtube/v3/captions/${captionId}?tfmt=srt`;
+    const response = await fetchWithOAuth(downloadUrl, token.access_token);
+
+    if (!response.ok) {
+      return { error: 'captions_download_failed', message: 'Failed to download captions', videoId };
+    }
+
+    const srtText = await response.text();
+    const parsed = parseSRT(srtText);
+    const transcript = parsed.map(entry => ({
+      text: entry.text,
+      offset: srtTimestampToMs(entry.timestamp),
+      duration: 0,
+    }));
+
+    return { videoId, language, transcript };
   }
 
-  /**
-   * Search within a transcript
-   */
-  async searchTranscript({ 
-    videoId, 
-    query,
-    language = process.env.YOUTUBE_TRANSCRIPT_LANG || 'en' 
-  }: SearchTranscriptParams): Promise<any> {
-    try {
-      this.initialize();
-      
-      const transcript = await YoutubeTranscript.fetchTranscript(videoId);
-      
-      // Search through transcript for the query
-      const matches = transcript.filter(item => 
-        item.text.toLowerCase().includes(query.toLowerCase())
-      );
-      
-      return {
-        videoId,
-        query,
-        matches,
-        totalMatches: matches.length
-      };
-    } catch (error) {
-      throw new Error(`Failed to search transcript: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  async searchTranscript(env: Env, { videoId, query, language = 'en' }: SearchTranscriptParams) {
+    const result = await this.getTranscript(env, { videoId, language });
+
+    if ('error' in result) return result;
+
+    const matches = result.transcript.filter(
+      (item: any) => item.text.toLowerCase().includes(query.toLowerCase()),
+    );
+
+    return {
+      videoId,
+      query,
+      matches,
+      totalMatches: matches.length,
+    };
   }
-  
-  /**
-   * Get transcript with timestamps
-   */
-  async getTimestampedTranscript({ 
-    videoId, 
-    language = process.env.YOUTUBE_TRANSCRIPT_LANG || 'en' 
-  }: TranscriptParams): Promise<any> {
-    try {
-      this.initialize();
-      
-      const transcript = await YoutubeTranscript.fetchTranscript(videoId);
-      
-      // Format timestamps in human-readable format
-      const timestampedTranscript = transcript.map(item => {
-        const seconds = item.offset / 1000;
-        const minutes = Math.floor(seconds / 60);
-        const remainingSeconds = Math.floor(seconds % 60);
-        const formattedTime = `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
-        
-        return {
-          timestamp: formattedTime,
-          text: item.text,
-          startTimeMs: item.offset,
-          durationMs: item.duration
-        };
-      });
-      
-      return {
-        videoId,
-        language,
-        timestampedTranscript
-      };
-    } catch (error) {
-      throw new Error(`Failed to get timestamped transcript: ${error instanceof Error ? error.message : String(error)}`);
-    }
+
+  async getTimestampedTranscript(env: Env, { videoId, language = 'en' }: TranscriptParams) {
+    const result = await this.getTranscript(env, { videoId, language });
+
+    if ('error' in result) return result;
+
+    const timestampedTranscript = result.transcript.map((item: any) => ({
+      timestamp: formatTimestamp(item.offset),
+      text: item.text,
+      startTimeMs: item.offset,
+      durationMs: item.duration,
+    }));
+
+    return { videoId, language, timestampedTranscript };
   }
 }

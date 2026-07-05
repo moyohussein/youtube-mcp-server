@@ -1,0 +1,27 @@
+{
+  "name": "youtube-mcp-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "YOUTUBE_MCP",
+        "class_name": "YoutubeMcpServer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["YoutubeMcpServer"]
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "YOUTUBE_CACHE",
+      "id": "f77224e574e0450690ee7d0b36e9435b",
+      "preview_id": "f77224e574e0450690ee7d0b36e9435b"
+    }
+  ]
+}
